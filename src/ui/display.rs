@@ -28,8 +28,17 @@ use embedded_graphics::{
 use mipidsi::{models::ST7789, options::*, Builder};
 
 
+
+pub enum DisplayCommand {
+    Message(String),
+    Clear,
+    BacklightOff,
+    BacklightOn,
+    Menu { title: String, items: Vec<String>, selected: usize },
+}
+
 pub struct LcdController {
-    tx: mpsc::Sender<String>,
+    tx: mpsc::Sender<DisplayCommand>,
     running: Arc<AtomicBool>,
 }
 
@@ -49,31 +58,42 @@ impl LcdController {
     }
     
     /// Write a message to the LCD screen
-    pub fn write_message(&self, message: &str) -> Result<(), mpsc::SendError<String>> {
-        self.tx.send(format!("Message: {}", message))
+    pub fn write_message(&self, message: &str) -> Result<(), mpsc::SendError<DisplayCommand>> {
+        self.tx.send(DisplayCommand::Message(message.to_string()))
     }
     
     /// Clear the LCD screen
-    pub fn clear(&self) -> Result<(), mpsc::SendError<String>> {
-        self.tx.send("Action: clear".to_string())
+    pub fn clear(&self) -> Result<(), mpsc::SendError<DisplayCommand>> {
+        self.tx.send(DisplayCommand::Clear)
     }
     
     /// Turn off the LCD backlight
-    pub fn turn_off_backlight(&self) -> Result<(), mpsc::SendError<String>> {
-        self.tx.send("Action: backlight_off".to_string())
+    pub fn turn_off_backlight(&self) -> Result<(), mpsc::SendError<DisplayCommand>> {
+        self.tx.send(DisplayCommand::BacklightOff)
     }
     
     /// Turn on the LCD backlight
-    pub fn turn_on_backlight(&self) -> Result<(), mpsc::SendError<String>> {
-        self.tx.send("Action: backlight_on".to_string())
+    pub fn turn_on_backlight(&self) -> Result<(), mpsc::SendError<DisplayCommand>> {
+        self.tx.send(DisplayCommand::BacklightOn)
     }
     
     /// Display a multi-line message
-    pub fn write_lines(&self, lines: &[&str]) -> Result<(), mpsc::SendError<String>> {
+    pub fn write_lines(&self, lines: &[&str]) -> Result<(), mpsc::SendError<DisplayCommand>> {
         let message = lines.join("\n");
         self.write_message(&message)
     }
     
+
+    /// Draw a menu on the screen
+    pub fn draw_menu(&self, title: &str, items: &[&str], selected: usize) -> Result<(), mpsc::SendError<DisplayCommand>> {
+        let items_vec: Vec<String> = items.iter().map(|s| s.to_string()).collect();
+        self.tx.send(DisplayCommand::Menu {
+            title: title.to_string(),
+            items: items_vec,
+            selected,
+        })
+    }
+
     /// Shutdown the LCD thread and turn off the display
     pub fn shutdown(self) {
         // Turn off backlight before shutting down
@@ -88,26 +108,9 @@ impl LcdController {
     }
 }
 
-// Update your ParsedInput enum to handle more actions
-enum ParsedInput<'a> {
-    Message(&'a str),
-    Action(&'a str),
-}
-
-fn parse_input(input: &str) -> Option<ParsedInput> {
-    if let Some((key, value)) = input.split_once(": ") {
-        match key {
-            "Message" => Some(ParsedInput::Message(value)),
-            "Action" => Some(ParsedInput::Action(value)),
-            _ => None, // Unrecognized key
-        }
-    } else {
-        None // Input does not match the expected format
-    }
-}
 
 // Update your screen_thread to handle the new actions
-fn screen_thread(rx: mpsc::Receiver<String>, running: Arc<AtomicBool>) {
+fn screen_thread(rx: mpsc::Receiver<DisplayCommand>, running: Arc<AtomicBool>) {
     let builder = thread::Builder::new().stack_size(8192);
     builder
         .spawn(move || {
@@ -163,14 +166,15 @@ fn screen_thread(rx: mpsc::Receiver<String>, running: Arc<AtomicBool>) {
             while running.load(Ordering::SeqCst) {
                 match rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(message) => {
-                        match parse_input(&message) {
-                            Some(ParsedInput::Message(value)) => {
+                        match message {
+                            DisplayCommand::Message(value) => {
                                 display
                                     .clear(Rgb565::BLACK)
                                     .expect("Failed to clear display");
                                 
                                 // Handle multi-line text
-                                let lines: Vec<&str> = value.split('\n').collect();
+                                let lines: Vec<&str> = value.split('
+').collect();
                                 let character_style = MonoTextStyle::new(&FONT_10X20, Rgb565::WHITE);
                                 
                                 // Calculate starting Y position for centered text
@@ -195,23 +199,62 @@ fn screen_thread(rx: mpsc::Receiver<String>, running: Arc<AtomicBool>) {
                                     .expect("Failed to draw text");
                                 }
                             }
-                            Some(ParsedInput::Action(value)) => {
-                                match value {
-                                    "clear" => {
-                                        display
-                                            .clear(Rgb565::BLACK)
-                                            .expect("Failed to clear display");
-                                    }
-                                    "backlight_off" => {
-                                        backlight.set_low().expect("Failed to turn off backlight");
-                                    }
-                                    "backlight_on" => {
-                                        backlight.set_high().expect("Failed to turn on backlight");
-                                    }
-                                    _ => println!("Unknown action: {}", value),
+                            DisplayCommand::Clear => {
+                                display
+                                    .clear(Rgb565::BLACK)
+                                    .expect("Failed to clear display");
+                            }
+                            DisplayCommand::BacklightOff => {
+                                backlight.set_low().expect("Failed to turn off backlight");
+                            }
+                            DisplayCommand::BacklightOn => {
+                                backlight.set_high().expect("Failed to turn on backlight");
+                            }
+                            DisplayCommand::Menu { title, items, selected } => {
+                                display
+                                    .clear(Rgb565::BLACK)
+                                    .expect("Failed to clear display");
+
+                                let title_style = MonoTextStyle::new(&FONT_10X20, Rgb565::YELLOW);
+                                let item_style = MonoTextStyle::new(&FONT_10X20, Rgb565::WHITE);
+                                let selected_style = MonoTextStyle::new(&FONT_10X20, Rgb565::GREEN);
+
+                                let line_height = 22;
+                                let mut current_y = 20;
+
+                                // Draw title
+                                Text::with_alignment(
+                                    &title,
+                                    Point::new(display.bounding_box().center().x, current_y),
+                                    title_style,
+                                    Alignment::Center,
+                                )
+                                .draw(&mut display)
+                                .expect("Failed to draw title");
+
+                                current_y += line_height + 10; // Extra spacing after title
+
+                                // Draw items
+                                for (i, item) in items.iter().enumerate() {
+                                    let (prefix, style) = if i == selected {
+                                        ("> ", selected_style)
+                                    } else {
+                                        ("  ", item_style)
+                                    };
+
+                                    let text = format!("{}{}", prefix, item);
+                                    Text::with_alignment(
+                                        &text,
+                                        Point::new(10, current_y), // Align left for menu items
+                                        style,
+                                        Alignment::Left,
+                                    )
+                                    .draw(&mut display)
+                                    .expect("Failed to draw menu item");
+
+                                    current_y += line_height;
                                 }
                             }
-                            None => println!("Invalid input: {}", message),
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -262,6 +305,11 @@ pub fn example_display() -> Result<()> {
     // Clear screen
     lcd.clear()?;
     thread::sleep(Duration::from_secs(1));
+
+    // Display a menu
+    lcd.draw_menu("Main Menu", &["Option 1", "Option 2", "Option 3"], 1)?;
+    thread::sleep(Duration::from_secs(3));
+
     
     // Another message
     lcd.write_message("Signing...")?;
